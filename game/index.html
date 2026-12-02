@@ -74,7 +74,7 @@ function shipY() { return ship.mode === "orbit" ? ship.p.y + Math.sin(ship.ang) 
 function shipX() { return ship.mode === "orbit" ? ship.p.x + Math.cos(ship.ang) * ship.p.orbitR : ship.x; }
 
 // --- physics ---
-const G = 260000; // gravity strength (px^3/s^2-ish, tuned by feel)
+const G = 48000000; // gravity strength (px^3/s^2-ish, tuned by feel)
 function accel(x, y) {
   let ax = 0, ay = 0;
   for (const p of planets) {
@@ -84,11 +84,12 @@ function accel(x, y) {
   }
   return [ax, ay];
 }
-function orbitSpeed(p) { return Math.sqrt(G / p.orbitR) * 1.02; }
+function orbitSpeed(p) { return Math.sqrt(G / p.orbitR); }
+const FLING = 1.14; // release a touch above circular speed so hops carry
 
 function release() {
   if (ship.mode !== "orbit" || dead) return;
-  const p = ship.p, sp = orbitSpeed(p);
+  const p = ship.p, sp = orbitSpeed(p) * FLING;
   ship.x = shipX(); ship.y = shipY();
   // tangential velocity, direction of travel
   ship.vx = -Math.sin(ship.ang) * sp * ship.dir;
@@ -122,7 +123,7 @@ function burst(x, y, col, n) {
 
 // --- autopilot: simulate the fling, release only on a good line ---
 function simulateRelease() {
-  const p = ship.p, sp = orbitSpeed(p);
+  const p = ship.p, sp = orbitSpeed(p) * FLING;
   let x = shipX(), y = shipY();
   let vx = -Math.sin(ship.ang) * sp * ship.dir;
   let vy = Math.cos(ship.ang) * sp * ship.dir;
@@ -136,7 +137,7 @@ function simulateRelease() {
       if (q === p) continue;
       const d = Math.hypot(q.x - x, q.y - y);
       if (d < best) { best = d; bestP = q; }
-      if (d < q.orbitR + 26) return { ok: true, p: q };
+      if (d < q.orbitR + 44) return { ok: true, p: q };
     }
     for (const r of rocks) if (Math.hypot(r.x - x, r.y - y) < r.r + 30) hitRock = true;
     if (x < -160 || x > W + 160 || y > p.y + 500) break;
@@ -158,7 +159,7 @@ function update(dt) {
     // capture check: near a planet (not the one we just left, unless we looped far)
     for (const p of planets) {
       const d = Math.hypot(p.x - ship.x, p.y - ship.y);
-      if (d < p.orbitR + 20 && (p !== ship.from || d < p.orbitR - 30)) { capture(p); break; }
+      if (d < p.orbitR + 30 && (p !== ship.from || d < p.orbitR - 30)) { capture(p); break; }
       if (d < p.r + 14) { die(); return; }
     }
     if (ship.x < -220 || ship.x > W + 220 || ship.y > camY + H + 500) { die(); return; }
@@ -259,7 +260,7 @@ function draw() {
   }
   // trajectory preview while orbiting
   if (ship.mode === "orbit" && !dead) {
-    const p = ship.p, sp = orbitSpeed(p);
+    const p = ship.p, sp = orbitSpeed(p) * FLING;
     let x = shipX(), y = shipY(), vx = -Math.sin(ship.ang) * sp * ship.dir, vy = Math.cos(ship.ang) * sp * ship.dir;
     ctx.fillStyle = "rgba(255,255,255,0.55)";
     for (let i = 0; i < 42; i++) {
