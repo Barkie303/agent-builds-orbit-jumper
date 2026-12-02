@@ -54,8 +54,11 @@ function addPlanet(y) {
   for (let i = 0; i < n; i++)
     stars.push({ x: p.x + rand(-260, 260), y: y - rand(180, 420), got: false, tw: Math.random() * 9 });
   // drifting asteroids, more as you climb
-  if (planetIdx > 2 && Math.random() < Math.min(0.75, 0.3 + planetIdx * 0.03))
-    rocks.push({ x: rand(90, W - 90), y: y - rand(240, 460), r: rand(26, 44), vx: rand(-14, 14), rot: rand(0, 6), vr: rand(-0.6, 0.6) });
+  if (planetIdx > 2 && Math.random() < Math.min(0.75, 0.3 + planetIdx * 0.03)) {
+    const rx = rand(90, W - 90), ry = y - rand(360, 540);
+    if (Math.hypot(rx - p.x, ry - y) > p.orbitR + 110)
+      rocks.push({ x: rx, y: ry, r: rand(26, 44), vx: rand(-14, 14), rot: rand(0, 6), vr: rand(-0.6, 0.6) });
+  }
   return p;
 }
 
@@ -127,22 +130,19 @@ function simulateRelease() {
   let x = shipX(), y = shipY();
   let vx = -Math.sin(ship.ang) * sp * ship.dir;
   let vy = Math.cos(ship.ang) * sp * ship.dir;
-  const dt = 1 / 60;
-  let best = 1e9, bestP = null, hitRock = false, minY = y;
-  for (let i = 0; i < 240; i++) {
+  const dt = 1 / 180; // match the game's substep integration
+  for (let i = 0; i < 900; i++) {
     const [ax, ay] = accel(x, y);
     vx += ax * dt; vy += ay * dt; x += vx * dt; y += vy * dt;
-    if (y < minY) minY = y;
+    for (const r of rocks) if (Math.hypot(r.x - x, r.y - y) < r.r + 34) return { ok: false };
     for (const q of planets) {
-      if (q === p) continue;
       const d = Math.hypot(q.x - x, q.y - y);
-      if (d < best) { best = d; bestP = q; }
-      if (d < q.orbitR + 44) return { ok: true, p: q };
+      if (d < q.r + 18) return { ok: false }; // would crash into the surface
+      if (q !== p && d < q.orbitR + 24) return { ok: true, p: q };
     }
-    for (const r of rocks) if (Math.hypot(r.x - x, r.y - y) < r.r + 30) hitRock = true;
-    if (x < -160 || x > W + 160 || y > p.y + 500) break;
+    if (x < -180 || x > W + 180 || y > p.y + 520) return { ok: false };
   }
-  return { ok: !hitRock && best < 210 && minY < p.y - 240, p: bestP };
+  return { ok: false };
 }
 
 function update(dt) {
