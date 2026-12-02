@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ORBIT JUMPER</title>
+<style>
+  html,body{margin:0;padding:0;background:#04041a;height:100%;overflow:hidden}
+  canvas{display:block;margin:0 auto}
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+"use strict";
+// ORBIT JUMPER — one-button gravity slingshot game.
+// You orbit a planet. Tap to fling yourself to the next one.
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const W = 1080, H = 1920;
+const DEMO = new URLSearchParams(location.search).get("demo") === "1";
+
+// --- tiny synth for blips (no audio files) ---
+let AC = null;
+function blip(f, d, type, g) {
+  try {
+    if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+    const o = AC.createOscillator(), gn = AC.createGain();
+    o.type = type || "sine"; o.frequency.value = f;
+    gn.gain.setValueAtTime(g || 0.08, AC.currentTime);
+    gn.gain.exponentialRampToValueAtTime(0.0001, AC.currentTime + d);
+    o.connect(gn).connect(AC.destination); o.start(); o.stop(AC.currentTime + d);
+  } catch (e) { /* headless: stay silent */ }
+}
+
+// --- world state ---
+let planets = [], stars = [], rocks = [], parts = [], pops = [], bgStars = [];
+let ship, camY, score, combo, hops, shake, tGlobal, dead, deadT;
+let nextY, planetIdx;
+const PALETTE = ["#ff5da2", "#5df2ff", "#ffd75d", "#9dff5d", "#c05dff", "#ff8a5d"];
+
+function rand(a, b) { return a + Math.random() * (b - a); }
+
+function addPlanet(y) {
+  const r = rand(95, 150);
+  const p = {
+    x: rand(220, W - 220), y: y, r: r,
+    orbitR: r + rand(70, 110),
+    hue: PALETTE[planetIdx % PALETTE.length],
+    ring: Math.random() < 0.45, seed: Math.random() * 9
+  };
+  planets.push(p); planetIdx++;
+  // sprinkle stars in the gap above this planet
+  const n = 2 + (Math.random() * 2 | 0);
+  for (let i = 0; i < n; i++)
+    stars.push({ x: p.x + rand(-260, 260), y: y - rand(180, 420), got: false, tw: Math.random() * 9 });
+  // drifting asteroids, more as you climb
+  if (planetIdx > 2 && Math.random() < Math.min(0.75, 0.3 + planetIdx * 0.03))
+    rocks.push({ x: rand(90, W - 90), y: y - rand(240, 460), r: rand(26, 44), vx: rand(-14, 14), rot: rand(0, 6), vr: rand(-0.6, 0.6) });
+  return p;
+}
+
+function reset() {
+  planets = []; stars = []; rocks = []; parts = []; pops = [];
+  score = 0; combo = 1; hops = 0; shake = 0; tGlobal = 0; dead = false; deadT = 0;
+  planetIdx = 0; nextY = H - 420;
+  bgStars = [];
+  for (let i = 0; i < 160; i++) bgStars.push({ x: rand(0, W), y: rand(0, H), s: rand(1, 3.4), p: rand(0.15, 0.6) });
+  const first = addPlanet(nextY); nextY -= 560;
+  for (let i = 0; i < 6; i++) { addPlanet(nextY); nextY -= rand(520, 640); }
+  ship = { mode: "orbit", p: first, ang: -Math.PI / 2, dir: 1, x: 0, y: 0, vx: 0, vy: 0, trail: [] };
+  camY = shipY() - H * 0.62;
+}
+function shipY() { return ship.mode === "orbit" ? ship.p.y + Math.sin(ship.ang) * ship.p.orbitR : ship.y; }
+function shipX() { return ship.mode === "orbit" ? ship.p.x + Math.cos(ship.ang) * ship.p.orbitR : ship.x; }
+
+// --- physics ---
+const G = 260000; // gravity strength (px^3/s^2-ish, tuned by feel)
+function accel(x, y) {
+  let ax = 0, ay = 0;
+  for (const p of planets) {
+    const dx = p.x - x, dy = p.y - y, d2 = dx * dx + dy * dy + 900;
+    const d = Math.sqrt(d2), f = G / d2;
+    ax += f * dx / d; ay += f * dy / d;
+  }
+  return [ax, ay];
+}
+function orbitSpeed(p) { return Math.sqrt(G / p.orbitR) * 1.02; }
+
+function release() {
+  if (ship.mode !== "orbit" || dead) return;
+  const p = ship.p, sp = orbitSpeed(p);
+  ship.x = shipX(); ship.y = shipY();
+  // tangential velocity, direction of travel
+  ship.vx = -Math.sin(ship.ang) * sp * ship.dir;
+  ship.vy = Math.cos(ship.ang) * sp * ship.dir;
+  ship.mode = "fly"; ship.from = p;
+  blip(520, 0.12, "triangle", 0.06);
+  burst(ship.x, ship.y, "#5df2ff", 10);
+}
+
+function capture(p) {
+  ship.mode = "orbit"; ship.p = p;
+  ship.ang = Math.atan2(ship.y - p.y, ship.x - p.x);
+  // keep orbiting the same rotational way we arrived
+  const cross = (ship.x - p.x) * ship.vy - (ship.y - p.y) * ship.vx;
+  ship.dir = cross >= 0 ? 1 : -1;
+  hops++; score += 100 * combo;
+  pops.push({ x: p.x, y: p.y - p.r - 40, txt: "+" + (100 * combo), life: 1, col: "#ffffff" });
+  combo = Math.min(combo + 1, 9);
+  shake = Math.min(shake + 6, 10);
+  blip(660 + combo * 40, 0.14, "sine", 0.09);
+  burst(shipX(), shipY(), p.hue, 18);
+  while (nextY > p.y - 2600) { addPlanet(nextY); nextY -= rand(520, 640); }
+}
+
+function burst(x, y, col, n) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, Math.PI * 2), s = rand(40, 320);
+    parts.push({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.3, 0.8), col: col });
+  }
+}
+
+// --- autopilot: simulate the fling, release only on a good line ---
+function simulateRelease() {
+  const p = ship.p, sp = orbitSpeed(p);
+  let x = shipX(), y = shipY();
+  let vx = -Math.sin(ship.ang) * sp * ship.dir;
+  let vy = Math.cos(ship.ang) * sp * ship.dir;
+  const dt = 1 / 60;
+  let best = 1e9, bestP = null, hitRock = false, minY = y;
+  for (let i = 0; i < 240; i++) {
+    const [ax, ay] = accel(x, y);
+    vx += ax * dt; vy += ay * dt; x += vx * dt; y += vy * dt;
+    if (y < minY) minY = y;
+    for (const q of planets) {
+      if (q === p) continue;
+      const d = Math.hypot(q.x - x, q.y - y);
+      if (d < best) { best = d; bestP = q; }
+      if (d < q.orbitR + 26) return { ok: true, p: q };
+    }
+    for (const r of rocks) if (Math.hypot(r.x - x, r.y - y) < r.r + 30) hitRock = true;
+    if (x < -160 || x > W + 160 || y > p.y + 500) break;
+  }
+  return { ok: !hitRock && best < 210 && minY < p.y - 240, p: bestP };
+}
+
+function update(dt) {
+  tGlobal += dt;
+  if (dead) { deadT += dt; if (deadT > 1.6) reset(); return; }
+  if (ship.mode === "orbit") {
+    const p = ship.p;
+    ship.ang += ship.dir * (orbitSpeed(p) / p.orbitR) * dt;
+    if (DEMO && simulateRelease().ok) release();
+  } else {
+    const [ax, ay] = accel(ship.x, ship.y);
+    ship.vx += ax * dt; ship.vy += ay * dt;
+    ship.x += ship.vx * dt; ship.y += ship.vy * dt;
+    // capture check: near a planet (not the one we just left, unless we looped far)
+    for (const p of planets) {
+      const d = Math.hypot(p.x - ship.x, p.y - ship.y);
+      if (d < p.orbitR + 20 && (p !== ship.from || d < p.orbitR - 30)) { capture(p); break; }
+      if (d < p.r + 14) { die(); return; }
+    }
+    if (ship.x < -220 || ship.x > W + 220 || ship.y > camY + H + 500) { die(); return; }
+  }
+  // stars
+  const sx = shipX(), sy = shipY();
+  for (const s of stars) {
+    if (!s.got && Math.hypot(s.x - sx, s.y - sy) < 52) {
+      s.got = true; score += 50 * combo;
+      pops.push({ x: s.x, y: s.y - 30, txt: "+" + (50 * combo) + " ★", life: 1, col: "#ffd75d" });
+      blip(990, 0.1, "sine", 0.07); burst(s.x, s.y, "#ffd75d", 12);
+    }
+  }
+  for (const r of rocks) {
+    r.x += r.vx * dt; r.rot += r.vr * dt;
+    if (r.x < 40 || r.x > W - 40) r.vx *= -1;
+    if (Math.hypot(r.x - sx, r.y - sy) < r.r + 20) { die(); return; }
+  }
+  score += dt * 6; // survival drip
+  // camera eases toward ship
+  const target = sy - H * 0.62;
+  camY += (target - camY) * Math.min(1, dt * 4);
+  // trail + particles + popups
+  ship.trail.push({ x: sx, y: sy }); if (ship.trail.length > 26) ship.trail.shift();
+  for (const pt of parts) { pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.life -= dt; }
+  parts = parts.filter(pt => pt.life > 0);
+  for (const pp of pops) { pp.y -= 60 * dt; pp.life -= dt * 0.9; }
+  pops = pops.filter(pp => pp.life > 0);
+  shake = Math.max(0, shake - dt * 26);
+  // cull far-below entities
+  const cut = camY + H + 700;
+  planets = planets.filter(p => p.y < cut);
+  stars = stars.filter(s => s.y < cut);
+  rocks = rocks.filter(r => r.y < cut);
+}
+function die() {
+  if (dead) return;
+  dead = true; deadT = 0; combo = 1;
+  burst(shipX(), shipY(), "#ff5d5d", 30); shake = 16;
+  blip(140, 0.4, "sawtooth", 0.08);
+}
+
+// --- rendering ---
+function draw() {
+  const shx = rand(-shake, shake), shy = rand(-shake, shake);
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, "#0a0630"); grad.addColorStop(0.55, "#050218"); grad.addColorStop(1, "#12042e");
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+  // parallax starfield
+  for (const s of bgStars) {
+    const y = ((s.y - camY * s.p) % H + H) % H;
+    ctx.globalAlpha = 0.35 + 0.4 * Math.abs(Math.sin(tGlobal + s.x));
+    ctx.fillStyle = "#cfe8ff"; ctx.beginPath(); ctx.arc(s.x, y, s.s, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.save(); ctx.translate(shx, shy - camY);
+  // stars (collectibles)
+  for (const s of stars) {
+    if (s.got) continue;
+    const tw = 1 + 0.25 * Math.sin(tGlobal * 5 + s.tw);
+    ctx.save(); ctx.translate(s.x, s.y); ctx.scale(tw, tw);
+    ctx.fillStyle = "#ffd75d"; ctx.shadowColor = "#ffd75d"; ctx.shadowBlur = 22;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = i * Math.PI / 5 - Math.PI / 2, r = i % 2 ? 11 : 26;
+      ctx[i ? "lineTo" : "moveTo"](Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+  ctx.shadowBlur = 0;
+  // asteroids
+  for (const r of rocks) {
+    ctx.save(); ctx.translate(r.x, r.y); ctx.rotate(r.rot);
+    ctx.fillStyle = "#8a7f9e"; ctx.strokeStyle = "#5d5470"; ctx.lineWidth = 4;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4, rr = r.r * (0.78 + 0.22 * Math.sin(i * 2.7 + r.r));
+      ctx[i ? "lineTo" : "moveTo"](Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+  // planets
+  for (const p of planets) {
+    ctx.strokeStyle = "rgba(160,200,255,0.28)"; ctx.lineWidth = 3; ctx.setLineDash([10, 14]);
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.orbitR, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+    const g = ctx.createRadialGradient(p.x - p.r * 0.35, p.y - p.r * 0.35, p.r * 0.15, p.x, p.y, p.r);
+    g.addColorStop(0, "#ffffff"); g.addColorStop(0.35, p.hue); g.addColorStop(1, "#1a0b33");
+    ctx.fillStyle = g; ctx.shadowColor = p.hue; ctx.shadowBlur = 38;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill(); ctx.shadowBlur = 0;
+    if (p.ring) {
+      ctx.strokeStyle = p.hue; ctx.globalAlpha = 0.75; ctx.lineWidth = 9;
+      ctx.beginPath(); ctx.ellipse(p.x, p.y + p.r * 0.12, p.r * 1.55, p.r * 0.4, -0.32, 0, 7); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    // surface blobs
+    ctx.fillStyle = "rgba(255,255,255,0.16)";
+    ctx.beginPath(); ctx.arc(p.x + Math.sin(p.seed) * p.r * 0.4, p.y + Math.cos(p.seed * 2) * p.r * 0.3, p.r * 0.2, 0, 7); ctx.fill();
+  }
+  // trajectory preview while orbiting
+  if (ship.mode === "orbit" && !dead) {
+    const p = ship.p, sp = orbitSpeed(p);
+    let x = shipX(), y = shipY(), vx = -Math.sin(ship.ang) * sp * ship.dir, vy = Math.cos(ship.ang) * sp * ship.dir;
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    for (let i = 0; i < 42; i++) {
+      const [ax, ay] = accel(x, y); vx += ax / 30; vy += ay / 30; x += vx / 30; y += vy / 30;
+      if (i % 3 === 0) { ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); }
+    }
+  }
+  // ship trail
+  ctx.strokeStyle = "rgba(93,242,255,0.5)"; ctx.lineWidth = 6; ctx.lineCap = "round";
+  ctx.beginPath();
+  ship.trail.forEach((t, i) => ctx[i ? "lineTo" : "moveTo"](t.x, t.y));
+  ctx.stroke();
+  // ship
+  if (!dead) {
+    const sx = shipX(), sy = shipY();
+    let heading;
+    if (ship.mode === "orbit") heading = ship.ang + ship.dir * Math.PI / 2;
+    else heading = Math.atan2(ship.vy, ship.vx);
+    ctx.save(); ctx.translate(sx, sy); ctx.rotate(heading);
+    ctx.fillStyle = "#ffffff"; ctx.shadowColor = "#5df2ff"; ctx.shadowBlur = 26;
+    ctx.beginPath(); ctx.moveTo(30, 0); ctx.lineTo(-20, 16); ctx.lineTo(-12, 0); ctx.lineTo(-20, -16); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#ff9d5d";
+    ctx.beginPath(); ctx.moveTo(-14, 7); ctx.lineTo(-30 - rand(0, 10), 0); ctx.lineTo(-14, -7); ctx.closePath(); ctx.fill();
+    ctx.restore(); ctx.shadowBlur = 0;
+  }
+  // particles + popups
+  for (const pt of parts) {
+    ctx.globalAlpha = Math.max(0, pt.life * 1.6); ctx.fillStyle = pt.col;
+    ctx.beginPath(); ctx.arc(pt.x, pt.y, 5, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = "center"; ctx.font = "bold 52px system-ui, sans-serif";
+  for (const pp of pops) {
+    ctx.globalAlpha = Math.max(0, pp.life); ctx.fillStyle = pp.col;
+    ctx.fillText(pp.txt, pp.x, pp.y);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  // HUD
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(255,255,255,0.92)"; ctx.font = "900 118px system-ui, sans-serif";
+  ctx.fillText(String(Math.floor(score)).padStart(5, "0"), W / 2, 150);
+  ctx.font = "700 44px system-ui, sans-serif"; ctx.fillStyle = "#ffd75d";
+  ctx.fillText("COMBO ×" + combo, W / 2, 215);
+  ctx.font = "600 36px system-ui, sans-serif"; ctx.fillStyle = "rgba(255,255,255,0.55)";
+  ctx.fillText("ORBIT JUMPER", W / 2, H - 56);
+  if (!DEMO && hops === 0 && ship.mode === "orbit") {
+    ctx.font = "700 48px system-ui, sans-serif"; ctx.fillStyle = "#ffffff";
+    ctx.fillText("TAP TO SLINGSHOT", W / 2, H * 0.72);
+  }
+  if (dead) {
+    ctx.font = "900 92px system-ui, sans-serif"; ctx.fillStyle = "#ff5d5d";
+    ctx.fillText("CRASHED!", W / 2, H * 0.45);
+  }
+}
+
+// --- input + main loop ---
+function fit() {
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = (W * s) + "px"; cv.style.height = (H * s) + "px";
+}
+addEventListener("resize", fit); fit();
+addEventListener("pointerdown", e => { e.preventDefault(); if (!DEMO) release(); });
+addEventListener("keydown", e => { if (e.code === "Space" && !DEMO) { e.preventDefault(); release(); } });
+
+reset();
+let last = performance.now();
+function frame(now) {
+  let dt = (now - last) / 1000; last = now;
+  dt = Math.min(dt, 1 / 30);
+  // fixed substeps keep gravity stable
+  const steps = 3;
+  for (let i = 0; i < steps; i++) update(dt / steps);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
